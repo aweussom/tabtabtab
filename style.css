@@ -258,6 +258,33 @@ li.ug-import::after {
   border-color: var(--fg);
 }
 
+/* Capo suggestions above the chord foldout: one button per way to play the
+   tab, the chosen one pressed. Same quiet look as the vise/barré toggle. */
+.capo-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.4rem 0;
+}
+.capo-choice {
+  font-size: 0.78rem;
+  padding: 0.18rem 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--muted);
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.capo-choice:hover,
+.capo-choice[aria-pressed="true"] {
+  color: var(--fg);
+  border-color: var(--fg);
+}
+.capo-choice[aria-pressed="true"] {
+  font-weight: 600;
+}
+
 .chord-diagrams {
   display: flex;
   flex-wrap: wrap;

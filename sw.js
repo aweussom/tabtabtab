@@ -29,6 +29,8 @@ const SHELL = [
   './chord-data.js',
   './chord-diagrams.js',
   './chord-wrap.js',
+  './chordpro.js',
+  './transpose.js',
   './exporter.js',
   './playback.js',
   './search.js',

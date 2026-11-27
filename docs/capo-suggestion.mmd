@@ -1,0 +1,30 @@
+%% How a tab gets its capo suggestion, and what happens when the player
+%% picks one. The sounding key never changes; only the capo position and
+%% therefore the chord shapes do.
+%% Drawn 2026-11-27 from views/tab.js, transpose.js, chordpro.js.
+%% ---
+%% covers: views/tab.js:renderTabUI,capoChoicesFor,capoRowHtml,wireCapoRow,wireChordWrap,wireChordDiagrams
+%% covers: transpose.js:suggestCapo,scoreCapo,parseCapo,countChordUses,chordCost,transposeChord,usesNordicB
+%% covers: chordpro.js:parseTabBody,transposeModel,toChordOverLyric
+flowchart TD
+  renderTabUI --> capoChoicesFor
+  capoChoicesFor --> suggestCapo
+  suggestCapo --> parseCapo
+  suggestCapo --> countChordUses
+  suggestCapo --> usesNordicB
+  suggestCapo -->|"capo 0..MAX_CAPO, and the tab as written"| scoreCapo
+  scoreCapo --> transposeChord
+  scoreCapo --> chordCost
+  suggestCapo -.->|"no chord parses: null"| NOROW["no capo row"]
+  capoChoicesFor -.->|"no position gains WORTHWHILE_GAIN"| NOROW
+  capoChoicesFor -->|"as written + up to two better"| capoRowHtml
+  renderTabUI --> wireCapoRow
+  wireCapoRow -->|"once per tab"| parseTabBody
+  wireCapoRow -->|"click on a capo"| transposeModel
+  transposeModel --> toChordOverLyric
+  toChordOverLyric -->|"shown.body"| wireChordWrap
+  wireCapoRow -->|"click on 'as written': the cleaned body, untouched"| wireChordWrap
+  wireCapoRow -->|"foldout rebuilt with the shapes"| wireChordDiagrams
+  LIMIT["MAX_CAPO = 5: OWNER'S RULE 2026-11-27, HARD LIMIT"] -.- suggestCapo
+  CAL["COSTS ARE [GUESS], CALIBRATED ON ONE SONG (GRAVEYARD PARADISE) 2026-11-27"] -.- chordCost
+  NOSTORE["CHOICE IS NOT STORED: RELOAD SHOWS THE TAB AS WRITTEN"] -.- wireCapoRow

@@ -25,6 +25,8 @@ import * as playback from '../playback.js';
 import { wrapTabBody, measureMaxCols, isChordLine, CHORD_TOKEN_RE } from '../chord-wrap.js';
 import { renderChordSvg } from '../chord-diagrams.js';
 import { getChordFingering } from '../chord-data.js';
+import { suggestCapo, usesNordicB, WORTHWHILE_GAIN } from '../transpose.js';
+import { parseTabBody, transposeModel, toChordOverLyric } from '../chordpro.js';
 import { songbookDisplayName, t } from '../i18n.js';
 
 let _keyHandler = null;
@@ -131,15 +133,8 @@ export function render(state, root) {
 export function renderTabUI(root, refs, backLink, opts = {}) {
   const { tab, song, artist } = refs;
   const chordnames = Array.isArray(tab.chordnames) ? tab.chordnames : [];
-  const chords = chordnames.length
-    ? `<details class="chords-foldout">
-         <summary><span class="chords">${t('chords')}: ${escapeHtml(chordnames.join(' '))}</span></summary>
-         <div class="chord-mode-row" hidden>
-           <button type="button" class="chord-mode-toggle"></button>
-         </div>
-         <div class="chord-diagrams" aria-label="${t('chord_diagrams')}"></div>
-       </details>`
-    : '';
+  const chords = chordsFoldoutHtml(chordnames, false);
+  const capoChoices = capoChoicesFor(tab);
   // LLM-tagged noise suppression (per PLAN.md Phase 2.5): if the enrichment
   // record has a `display_suppress` array of 0-indexed line numbers, hide
   // those lines from the rendered body. Covers UG legal preambles, USENET
@@ -166,6 +161,7 @@ export function renderTabUI(root, refs, backLink, opts = {}) {
       ${renderPicker(tab.id)}
       ${renderSongbookBack(opts.songbookId)}
     </div>
+    ${capoRowHtml(capoChoices)}
     ${chords}
     <div class="tab-bleed"><pre class="tab-body">${escapeHtml(cleanedBody)}</pre></div>
     <div id="text-size-ctl" aria-label="${t('text_size')}">
@@ -188,8 +184,108 @@ export function renderTabUI(root, refs, backLink, opts = {}) {
   wirePicker(root, tab.id);
   wirePlayback(root, tab.id);
   wireChordDiagrams(root, chordnames);
-  const applyWrap = wireChordWrap(root, cleanedBody);
+  const shown = { body: cleanedBody };
+  const applyWrap = wireChordWrap(root, shown);
   wireTextSize(root, applyWrap);
+  wireCapoRow(root, capoChoices, {
+    chordnames,
+    cleanedBody,
+    shown,
+    applyWrap,
+  });
+}
+
+/**
+ * Markup for the chord foldout: the chord names on one line, diagrams
+ * inside. In: the names to show (the tab's own, or the shapes for a chosen
+ * capo) and whether the foldout is open. Out: '' when there are no chords.
+ */
+function chordsFoldoutHtml(chordnames, isOpen) {
+  if (chordnames.length === 0) return '';
+  return `<details class="chords-foldout"${isOpen ? ' open' : ''}>
+         <summary><span class="chords">${t('chords')}: ${escapeHtml(chordnames.join(' '))}</span></summary>
+         <div class="chord-mode-row" hidden>
+           <button type="button" class="chord-mode-toggle"></button>
+         </div>
+         <div class="chord-diagrams" aria-label="${t('chord_diagrams')}"></div>
+       </details>`;
+}
+
+/**
+ * The ways to play this tab that are worth offering: as written, plus up
+ * to two capo positions with clearly easier shapes.
+ * Why: capo-first transposition (T-003). Barré-heavy keys get "capo 4,
+ * play C-shapes" instead of a per-semitone shifter.
+ * Out: `[]` when no position beats the tab as written by WORTHWHILE_GAIN,
+ * so most tabs show no row at all. Otherwise the first entry is the tab as
+ * written (`steps` 0), then the suggestions, best first. Each entry is
+ * `{ capo, steps, chordnames, isWritten }`.
+ */
+function capoChoicesFor(tab) {
+  const suggestion = suggestCapo(tab);
+  if (suggestion === null) return [];
+  const better = suggestion.candidates
+    .filter(c => c.capo !== suggestion.writtenCapo && c.gain >= WORTHWHILE_GAIN)
+    .slice(0, 2);
+  if (better.length === 0) return [];
+  const written = { ...suggestion.current, isWritten: true };
+  return [written, ...better.map(c => ({ ...c, isWritten: false }))];
+}
+
+/**
+ * Button text for one capo choice. Long chord lists are cut at six names.
+ */
+function capoChoiceLabel(choice) {
+  if (choice.isWritten) {
+    return choice.capo > 0 ? t('capo_as_written_n', { capo: choice.capo }) : t('capo_as_written');
+  }
+  const names = choice.chordnames.slice(0, 6).join(' ') + (choice.chordnames.length > 6 ? ' …' : '');
+  return choice.capo > 0 ? t('capo_at', { capo: choice.capo, chords: names }) : t('capo_none', { chords: names });
+}
+
+/**
+ * Markup for the capo row; '' when there is nothing to offer. The tab as
+ * written starts out pressed.
+ */
+function capoRowHtml(choices) {
+  if (choices.length === 0) return '';
+  const buttons = choices.map((choice, i) => (
+    `<button type="button" class="capo-choice" data-choice="${i}" aria-pressed="${choice.isWritten}">${escapeHtml(capoChoiceLabel(choice))}</button>`
+  )).join('');
+  return `<div class="capo-row" role="group" aria-label="${t('capo_row')}">${buttons}</div>`;
+}
+
+/**
+ * Make the capo buttons switch what the tab shows.
+ * In: `ctx.shown.body` is the text `wireChordWrap` lays out; this writes
+ * the transposed body there and re-runs the wrap. The chord foldout is
+ * rebuilt with the chosen shapes, keeping it open if it was.
+ * Out: nothing is stored; a reload shows the tab as written again. Text in
+ * the body that mentions a capo ("Capo 2") is left as the uploader wrote
+ * it; the pressed button is what says where the capo goes.
+ */
+function wireCapoRow(root, choices, ctx) {
+  const row = root.querySelector('.capo-row');
+  if (!row) return;
+  const model = parseTabBody(ctx.cleanedBody);
+  const bIsFlat = usesNordicB(ctx.chordnames);
+  row.addEventListener('click', (e) => {
+    const button = e.target.closest('.capo-choice');
+    if (!button) return;
+    const choice = choices[Number(button.dataset.choice)];
+    for (const other of row.querySelectorAll('.capo-choice')) {
+      other.setAttribute('aria-pressed', String(other === button));
+    }
+    ctx.shown.body = choice.isWritten
+      ? ctx.cleanedBody
+      : toChordOverLyric(transposeModel(model, choice.steps, bIsFlat));
+    ctx.applyWrap();
+
+    const foldout = root.querySelector('.chords-foldout');
+    const names = choice.isWritten ? ctx.chordnames : choice.chordnames;
+    foldout.outerHTML = chordsFoldoutHtml(names, foldout.open);
+    wireChordDiagrams(root, names);
+  });
 }
 
 /**
@@ -248,7 +344,7 @@ function wireChordDiagrams(root, chordnames) {
 //      chord sits between brackets inline with lyrics. Bracket+chord stays
 //      as `[G]` in the rendered text (no layout shift) but gets the same
 //      color/weight as the chord-over-lyric tokens. Section markers like
-//      `[Intro]` and `[Verse 1]` are excluded — only `[A-G]…`-prefixed
+//      `[Intro]` and `[Verse 1]` are excluded — only `[A-H]…`-prefixed
 //      contents that pass CHORD_TOKEN_RE match.
 //
 // Pass order matters: chord-line first (works on plain text), then ChordPro
@@ -265,7 +361,7 @@ function decorateChordTokens(preEl) {
         return CHORD_TOKEN_RE.test(m) ? `<span class="chord">${m}</span>` : m;
       });
     }
-    escaped = escaped.replace(/\[([A-G][A-Za-z0-9#b\/]{0,6})\]/g, (m, chord) => {
+    escaped = escaped.replace(/\[([A-H][A-Za-z0-9#b\/]{0,6})\]/g, (m, chord) => {
       return CHORD_TOKEN_RE.test(chord) ? `<span class="chord">[${chord}]</span>` : m;
     });
     return escaped;
@@ -273,13 +369,19 @@ function decorateChordTokens(preEl) {
   preEl.innerHTML = html;
 }
 
-function wireChordWrap(root, rawBody) {
+/**
+ * Lay the tab body out to the width of the screen, and again on every
+ * viewport change. In: `shown.body` is read on each run, so a caller that
+ * swaps the text (the capo row) only has to call the returned function.
+ * Out: that function. The retries are the iOS defences, see CLAUDE.md.
+ */
+function wireChordWrap(root, shown) {
   const preEl = root.querySelector('.tab-body');
   if (!preEl) return () => {};
   const apply = () => {
     if (!preEl.isConnected) return;
     const cols = measureMaxCols(preEl);
-    preEl.textContent = wrapTabBody(rawBody, cols);
+    preEl.textContent = wrapTabBody(shown.body, cols);
     decorateChordTokens(preEl);
   };
   apply();

@@ -14,11 +14,27 @@
  * through unchanged so we don't accidentally re-flow them into nonsense.
  */
 
-// Chord-token heuristic: starts with A-G (root), then up to 6 more chord-ish
-// characters (sharp/flat, m/maj/min/dim/aug/sus/add, digits, slash, root).
-// Permissive on purpose — false positives on chord-line detection are fine
-// because we then check the overall token mix.
-export const CHORD_TOKEN_RE = /^[A-G][A-Za-z0-9#b\/]{0,6}$/;
+// Chord-token grammar: a root A-H (H is Nordic B-natural) with optional
+// sharp/flat, then only real chord suffixes (m, maj, min, dim, aug, sus,
+// add, digits, accidentals) and slash-bass notes. At most 7 characters.
+//
+// Why strict: the owner's rule 2026-11-27, "Da", "De", "En" are not chords.
+// Until that day the pattern was `[A-G]` plus any six letters or digits,
+// which was wrong both ways, measured on the catalog the same day:
+//   - every H chord was missed: "E  H7  A" was not a chord line, so it got
+//     no chord colour and was not wrapped with its lyric line (7441 lines
+//     now detected);
+//   - short lyric lines passed as chord lines: "Bro", "END", "Amen", "Baby",
+//     "GJE FAEN I DET" (about 300 lines now correctly lyrics).
+// Also accepted, because they are chords however they are spelled (owner,
+// same day): Norwegian note names "Fiss", "Ciss", "Ess", "Ass" ("Fissm" is
+// F#m; `transpose.js` `parseChord` does the reading) and capitalised
+// suffixes ("A#Dim").
+// Known cost: about 70 real chord lines in spelling nobody can parse, or
+// with a label word on them, are no longer detected ("D#f", "Bbrn7", "Ds",
+// "Gitar solo: G F Bb C").
+export const CHORD_TOKEN_RE =
+  /^[A-H](?:#|b|iss|ess|ss)?(?=.{0,6}$)(?:[Mm]aj|[Mm]in|[Dd]im|[Aa]ug|[Ss]us|[Aa]dd|[mM0-9#b]|\/[A-Ha-h]?)*$/;
 
 export function isChordLine(line) {
   const trimmed = line.trim();
